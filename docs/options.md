@@ -25,9 +25,9 @@ Defaults are taken from `uno/options/DefaultOptions.cpp`.
 
 | Ingredient      | Available strategies                                    |
 |:----------------|:-------------------------------------------------------|
-| `QP_solver`     | `BQPD`, `HiGHS` (if available)                          |
-| `LP_solver`     | `BQPD`, `HiGHS` (if available)                          |
-| `linear_solver` | `MA57`, `MA27`, `MA86`, `MUMPS`, `SSIDS` (if available) |
+| `QP_solver`     | `BQPD`, `HIGHS` (if available)                          |
+| `LP_solver`     | `BQPD`, `HIGHS` (if available)                          |
+| `linear_solver` | `MA57`, `MA27`, `MA86`, `MUMPS`, `SSIDS`, `HIPO` (if available) |
 
 If not provided, the solver is chosen automatically from the available solvers (if any).
 
@@ -50,11 +50,15 @@ If not provided, the solver is chosen automatically from the available solvers (
 | `acceptable_unscaled_complementarity_tolerance`      | double  | 1e-2   | Bound on the unscaled complementarity residual for a solution to be acceptable                                 |
 | `acceptable_objective_change_tolerance`              | double  | 1e20   | Bound on the relative change of the objective between consecutive iterates for a solution to be acceptable     |
 | `acceptable_iteration_threshold`                     | integer | 15     | Number of consecutive acceptable iterates until acceptable termination                                         |
+| `roundoff_feasibility_factor`                        | double  | 0      | Optimality steps between two points with primal infeasibility below this factor times `primal_tolerance` are accepted if the merit does not increase (0: disabled; ipopt preset: 1e-2) |
+| `initial_point_perturbation_attempts`                | integer | 3      | Number of retries from a perturbed initial point when the functions cannot be evaluated at the initial point (0: disabled) |
 | `max_iterations`                      | integer | 2000     | Maximum number of outer iterations                                 |
 | `time_limit`                          | double  | infinity | Time limit                                                         |
 | `print_solution`                      | bool    | false    | Whether the primal-dual solution is printed                        |
 | `diverging_iterate_threshold`         | double  | 1e20     | Threshold on norm of primal variables to declare diverging iterate |
 | `unbounded_objective_threshold`       | double  | -1e20    | Objective threshold under which the problem is declared unbounded  |
+| `unbounded_objective_relative_decrease` | double | 1e10    | The problem is declared unbounded when feasible iterates have an objective below f_ref - this factor * max(1, abs(f_ref)), f_ref being the objective of the first feasible iterate (inf: disabled) |
+| `unbounded_objective_iteration_threshold` | integer | 5    | Number of consecutive feasible iterates below the relative threshold before the problem is declared unbounded |
 
 ## Main options
 
@@ -126,8 +130,9 @@ For each dumped iteration, two files are written to `dump_kkt_path`:
 | `filter_gamma`                                    | double  | 0.001   | Slope in the objective sufficient reduction condition                                  |
 | `filter_ubd`                                      | double  | 1e2     | Minimum value for the initial upper bound on the infeasibility                         |
 | `filter_fact`                                     | double  | 1.25    | Multiple of the initial infeasibility for the initial upper bound on the infeasibility |
-| `filter_capacity`                                 | integer | 50      | Maximum number of filter entries, 0 for an unlimited (growing) filter                  |
+| `filter_capacity`                                 | integer | 0       | Maximum number of filter entries, 0 for an unlimited (growing) filter                  |
 | `filter_sufficient_infeasibility_decrease_factor` | double  | 0.9     | Infeasibility decrease factor in the infeasibility sufficient decrease condition       |
+| `filter_switch_back_infeasibility_threshold` | double | 1e-8 | Below this infeasibility, a restoration iterate acceptable to the optimality filter leaves restoration (Fletcher filter) |
 | `filter_reset_iteration_threshold`                | integer | 5       | Number of consecutive filter rejections before the filter is reset                     |
 | `max_number_filter_resets`                        | integer | 5       | Maximum number of filter resets                                                        |
 | `filter_ubd_raise_trigger`                        | integer | 0       | Line searches limited by the infeasibility upper bound before it is raised (0: off) |
@@ -157,6 +162,9 @@ For each dumped iteration, two files are written to `dump_kkt_path`:
 | `gamma_alpha`                     | double  | 0.05    | Safety factor for the minimum step length                        |
 | `LS_watchdog_shortened_iterations_trigger` | integer | 10 | Number of consecutive shortened steps that triggers the watchdog (0 disables it) |
 | `LS_watchdog_max_trial_iterations` | integer | 3 | Maximum number of watchdog iterations in which the full step is accepted unchecked |
+| `LS_soft_restoration` | bool | `false` | Upon line search failure, try steps that reduce the primal-dual error before the feasibility restoration phase (interior-point methods) |
+| `LS_soft_restoration_error_reduction_factor` | double | 0.9999 | Soft restoration: required reduction factor of the primal-dual error |
+| `LS_soft_restoration_max_iterations` | integer | 10 | Soft restoration: maximum number of consecutive iterations |
 
 ## Second-Order Corrections (SOC) options
 
@@ -190,14 +198,27 @@ For each dumped iteration, two files are written to `dump_kkt_path`:
 | `iterative_refinement_residual_ratio_singular` | double | 1e-5 | Residual ratio above which the matrix is deemed singular after failed iterative refinement |
 | `iterative_refinement_improvement_factor` | double | 0.999999999 | Refinement stagnates (and stops) when the residual ratio exceeds this factor times the previous ratio. In (0, 1] |
 
+## Linear system scaling options
+
+See [Linear system scaling](methods.md#linear-system-scaling) for how and when the scaling is applied.
+
+| Option                                           | Type   | Default    | Description                                                                                       |
+| :---                                             | :---   | :---       |:--------------------------------------------------------------------------------------------------|
+| `linear_system_scaling`                          | string | `ruiz`     | Symmetric scaling of the matrices of the direct linear solver (`none`, `ruiz`, `matching`). `MA57_use_scaling` and `MUMPS_use_scaling` are applied on top |
+| `linear_system_scaling_on_demand`                | bool   | `true`     | Scale only when the factorizations seem inaccurate (then until the end). `false`: scale all the matrices |
+| `linear_system_scaling_delayed_pivots_threshold` | double | 1.0        | Fraction of delayed pivots above which the scaling is switched on (>= 1: never)                  |
+| `linear_system_scaling_fill_growth_threshold`    | double | 2.0        | Fill growth: when the factors of the first factorization of a matrix have more than this factor times the entries of the sparsest such factorization so far, the matching-based scaling replaces `linear_system_scaling` (≤ 1: disabled) |
+| `linear_system_scaling_fill_growth_minimum_entries` | integer | 1000000 | Fill growth: only factors with at least this number of entries are considered (smaller factorizations are cheap, even with fill growth) |
+
 ## Quasi-Newton options
 
 | Option                           | Type    | Default | Description                                                    |
 |:---------------------------------|:--------|:--------|:---------------------------------------------------------------|
-| `quasi_newton_memory_size`       | integer | 6       | Size of the quasi-Newton limited memory                        |
+| `quasi_newton_memory_size`       | integer | 6      | Size of the quasi-Newton limited memory                        |
 | `quasi_newton_delta_lower_bound` | double  | 1e-8    | Lower bound on delta in quasi-Newton approximations            |
 | `quasi_newton_delta_upper_bound` | double  | 1e8     | Upper bound on delta in quasi-Newton approximations            |
 | `LBFGS_max_skips_before_reset`   | integer | 2       | Number of consecutive skips before the limited memory is reset |
+| `LBFGS_damping_threshold`        | double  | 0       | Powell damping of the L-BFGS update: when sᵀy < threshold sᵀBs, y is replaced by θ y + (1 - θ) B s such that sᵀy = threshold sᵀBs, in [0, 1) (0: no damping) |
 | `LSR1_pivot_max_magnitude`       | double  | 1e-7    | Maximum magnitude of allowed pivots in L-SR1                   |
 
 ## Trust region options
@@ -211,6 +232,8 @@ For each dumped iteration, two files are written to `dump_kkt_path`:
 | `TR_activity_tolerance`         | double | 1e-6    | Tolerance with which the trust-region constraint is considered active |
 | `TR_min_radius`                 | double | 1e-12   | Minimum radius acceptable before failure is reported |
 | `TR_radius_reset_threshold`     | double | 1e-4    | Smallest value to which the radius is reset at the beginning of an iteration |
+| `TR_h_type_step_factor` | double | 100 | If the infeasibility is at most the small-infeasibility threshold (`barrier_small_infeasibility_factor`, which must be positive with a trust region), an h-type iterate is accepted only if the step norm is at most factor * tau^exponent, tau being the smallest infeasibility of the filter (width of the funnel) |
+| `TR_h_type_step_exponent` | double | 0.75 | Exponent of the h-type step bound, in (1/2, 1) |
 
 ## Feasibility restoration options
 
@@ -245,7 +268,7 @@ For each dumped iteration, two files are written to `dump_kkt_path`:
 | `barrier_push_variable_to_interior_k1` | double | 1e-2    | Coefficient for the perturbation of the initial bounds                     |
 | `barrier_push_variable_to_interior_k2` | double | 1e-2    | Coefficient for the perturbation of the initial bounds                     |
 | `barrier_damping_factor`               | double | 1e-5    | Damping coefficient for single bounds                                      |
-| `barrier_small_infeasibility_factor`   | double | 1e-4    | Factor in the small infeasibility test                                     |
+| `barrier_small_infeasibility_factor`   | double | 1e-4    | Factor in the small infeasibility test (also the threshold below which the trust region bounds h-type steps) |
 | `least_square_multiplier_max_norm`     | double | 1e3     | Maximum accepted norm of the least-square multipliers                      |
 | `bound_multiplier_max_norm`            | double | 1e3     | Maximum accepted norm of the bound duals when switching from restoration to optimality |
 | `constraint_violation_tolerance`       | double | 1e-4    | Constraint violation tolerance                                             |
@@ -257,8 +280,20 @@ For each dumped iteration, two files are written to `dump_kkt_path`:
 | :---                  | :---                    | :---        |:--------------------------------------------------------------|
 | `BQPD_kmax_heuristic` | `filtersqp`, `minotaur` | `filtersqp` | Heuristic used to pick upper bound on nullspace size (`kmax`) |
 
+## HiGHS options
+
+| Option                        | Type   | Default | Description                                                                                       |
+| :---                          | :---   | :---    | :---                                                                                              |
+| `HiGHS_feasibility_tolerance` | double | 1e-9    | Primal and dual feasibility tolerances of HiGHS (at least 1e-10). HiGHS's default, 1e-7, makes Uno stall above its own tolerances |
+
 ## MA57 options
 
 | Option             | Type   | Default  | Description                                |
 | :---               | :---   | :---     |:-------------------------------------------|
-| `MA57_use_scaling` | `bool` | `false`  | Whether the MA57 scaling (MC64) is enabled |
+| `MA57_use_scaling` | `bool` | `false`  | Whether the MA57 scaling (MC64, at every factorization) is enabled, on top of `linear_system_scaling` |
+
+## MUMPS options
+
+| Option              | Type   | Default | Description                                                              |
+| :---                | :---   | :---    |:-------------------------------------------------------------------------|
+| `MUMPS_use_scaling` | `bool` | `true`  | Whether the MUMPS scaling (ICNTL(8), at every factorization) is enabled, on top of `linear_system_scaling` |

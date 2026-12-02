@@ -41,7 +41,7 @@ namespace uno {
       })
       .def_readonly("number_iterations", &Result::number_iterations)
       .def_property_readonly("cpu_time", [](const Result& result) {
-         return result.timers.wallclock.get_duration();
+         return result.timers.solve.get_duration();
       })
       .def_readonly("number_objective_evaluations", &Result::number_objective_evaluations)
       .def_readonly("number_constraint_evaluations", &Result::number_constraint_evaluations)
@@ -57,7 +57,8 @@ namespace uno {
       .value("EVALUATION_ERROR", OptimizationStatus::EVALUATION_ERROR)
       .value("ALGORITHMIC_ERROR", OptimizationStatus::ALGORITHMIC_ERROR)
       .value("USER_TERMINATION", OptimizationStatus::USER_TERMINATION)
-      .value("USER_INTERRUPTION", OptimizationStatus::USER_INTERRUPTION);
+      .value("USER_INTERRUPTION", OptimizationStatus::USER_INTERRUPTION)
+      .value("STAGNATION", OptimizationStatus::STAGNATION);
 
       py::enum_<SolutionStatus>(module, "SolutionStatus")
       .value("NOT_OPTIMAL", SolutionStatus::NOT_OPTIMAL)

@@ -75,7 +75,9 @@ sudo apt install libblas-dev liblapack-dev
     * [LIBHSL](https://licences.stfc.ac.uk/products/Software/HSL/LibHSL) (collection of solvers for sparse linear systems)
     * [MUMPS](https://mumps-solver.org/index.php?page=dwnld) (sparse indefinite symmetric linear solver)
     * [SSIDS](https://github.com/ralna/spral) (sparse indefinite symmetric linear solver) from the SPRAL library
-    * [HiGHS](https://highs.dev) (linear programming and convex quadratic programming solver)
+    * [HiGHS](https://highs.dev) (linear programming and convex quadratic programming solver; it can also ship the HiPO sparse symmetric indefinite linear solver, exposed in Uno as the `HIPO` linear solver)
+
+* the `HIPO` linear solver requires a HiGHS built with HiPO support (HiGHS option `-DHIPO=ON`, off by default). Since HiGHS does not install the FactorHighs C API header (and there is no reliable way to detect HiPO from the installed HiGHS), enable it explicitly when configuring Uno with `-DHIGHS_WITH_HIPO=ON` (HiGHS must be found). Uno vendors the FactorHighs C API header and resolves the symbols from the linked `libhighs`
 
 * to compile MUMPS in sequential mode, remove the flag `-fopenmp` at the end of your `Makefile.inc` and set the following variables:
 ```console
@@ -119,6 +121,11 @@ target_link_libraries(my_target PRIVATE Uno::uno)
 `Uno::uno` is the static library if it was built, the shared library otherwise; `Uno::uno_static` and `Uno::uno_shared` select one explicitly.
 The headers are included as `#include "uno/Uno_C_API.h"`.
 The shared library is self-contained. The static library also requires the libraries Uno was built with, which are referenced by their absolute paths at build time, and the C++ linker (enable `CXX` in your project).
+
+With the shared library (`-DBUILD_SHARED_LIBS=ON`), the installation also includes a pkg-config file, `uno.pc` (set `PKG_CONFIG_PATH` to `<prefix>/lib/pkgconfig` if it is not a default location):
+```console
+cc my_program.c $(pkg-config --cflags --libs uno)
+```
 
 To configure, compile and run the test suite:
 ```console

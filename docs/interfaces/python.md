@@ -5,6 +5,7 @@ It can be installed via `pip`:
 ```bash
 pip install unopy
 ```
+unopy also provides a [SciPy interface](scipy.md), with the API of `scipy.optimize.minimize`, and a [GEMSEO interface](gemseo.md), to solve GEMSEO optimization problems and MDO scenarios with Uno.
 An implementation example of the Hock-Schittkowski model [hs015](https://vanderbei.princeton.edu/ampl/nlmodels/hs/hs015.mod) is available in the file [example_hs015.py](https://github.com/cvanaret/Uno/blob/main/interfaces/Python/examples/example_hs015.py).
 
 unopy ships with:
@@ -151,7 +152,8 @@ def objective(x):
 ```
 `optimize` then returns the last accepted iterate with the status `OptimizationStatus.USER_TERMINATION`, and the
 callbacks are not called again. Any other exception raised in a model function is an evaluation error: Uno backtracks
-(line search) or reduces the trust-region radius, and evaluates the functions at another point.
+(line search) or reduces the trust-region radius, and evaluates the functions at another point. Any other exception
+raised in a solver callback (notify or termination) stops the optimization, and is raised by `optimize`.
 
 Uno mimics the state-of-the-art solvers filterSQP and IPOPT via presets:
 ```python
@@ -171,8 +173,8 @@ result = uno_solver.optimize(model)
 
 To inspect the result of the optimization, read the attributes of the `result` object:
 
-- the optimization status (`UNO_SUCCESS`, `UNO_ITERATION_LIMIT`, `UNO_TIME_LIMIT`, `UNO_EVALUATION_ERROR`, `UNO_ALGORITHMIC_ERROR`): `result.optimization_status`
-- the solution status (`UNO_NOT_OPTIMAL`, `UNO_FEASIBLE_KKT_POINT`, `UNO_FEASIBLE_FJ_POINT`, `UNO_INFEASIBLE_STATIONARY_POINT`, `UNO_FEASIBLE_SMALL_STEP`, `UNO_INFEASIBLE_SMALL_STEP`, `UNO_UNBOUNDED`): `result.solution_status`
+- the optimization status (`SUCCESS`, `ITERATION_LIMIT`, `TIME_LIMIT`, `EVALUATION_ERROR`, `ALGORITHMIC_ERROR`, `USER_TERMINATION`, `USER_INTERRUPTION`, `STAGNATION`): `result.optimization_status`, a `unopy.OptimizationStatus`. `STAGNATION` means that Uno could not make progress before a solution was certified; the solution status then tells whether the final iterate is feasible
+- the solution status (`NOT_OPTIMAL`, `FEASIBLE_KKT_POINT`, `FEASIBLE_FJ_POINT`, `INFEASIBLE_STATIONARY_POINT`, `FEASIBLE_SMALL_STEP`, `INFEASIBLE_SMALL_STEP`, `DIVERGING_ITERATE`, `UNBOUNDED_OBJECTIVE`): `result.solution_status`, a `unopy.SolutionStatus`
 - the objective value of the solution: `result.solution_objective`
 - the primal solution: `result.primal_solution`
 - the dual solution associated with the general constraints: `result.constraint_dual_solution`
@@ -182,7 +184,7 @@ To inspect the result of the optimization, read the attributes of the `result` o
 - the stationarity residual at the solution: `result.solution_stationarity`
 - the complementarity residual at the solution: `result.solution_complementarity`
 - the number of (outer) iterations: `result.number_iterations`
-- the CPU time (in seconds): `result.cpu_time`
+- the solve time (in seconds): `result.cpu_time`
 - the number of objective evaluations: `result.number_objective_evaluations`
 - the number of constraint evaluations: `result.number_constraint_evaluations`
 - the number of objective gradient evaluations: `result.number_objective_gradient_evaluations`

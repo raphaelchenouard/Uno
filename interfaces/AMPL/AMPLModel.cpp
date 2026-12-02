@@ -8,6 +8,7 @@
 #include "AMPLModel.hpp"
 #include "optimization/EvaluationErrors.hpp"
 #include "optimization/Iterate.hpp"
+#include "optimization/OptimizationStatus.hpp"
 #include "symbolic/UnaryNegation.hpp"
 #include "tools/Logger.hpp"
 #include "tools/Infinity.hpp"
@@ -179,7 +180,7 @@ namespace uno {
       fint error_flag = 0;
       this->asl->p.Jacval(this->asl, x.data(), jacobian_values, &error_flag);
       if (0 < error_flag) {
-         throw GradientEvaluationError();
+         throw JacobianEvaluationError();
       }
       ++this->number_model_evaluations.jacobian;
    }
@@ -301,7 +302,12 @@ namespace uno {
       Option_Info option_info{};
       option_info.wantsol = 9; // write the solution without printing the message to stdout
       std::string message = "Uno ";
-      message.append(Uno::current_version()).append(": ").append(solution_status_to_message(result.solution_status));
+      message.append(Uno::current_version()).append(": ");
+      // the optimization status when the solve did not succeed (e.g. "Stagnation: Feasible small step")
+      if (result.optimization_status != OptimizationStatus::SUCCESS) {
+         message.append(optimization_status_to_message(result.optimization_status)).append(": ");
+      }
+      message.append(solution_status_to_message(result.solution_status));
 
       // flip the signs of the constraint multipliers (different Lagrangian convention between ASL and Uno)
       Vector<double> ampl_dual_solution = -result.constraint_dual_solution;

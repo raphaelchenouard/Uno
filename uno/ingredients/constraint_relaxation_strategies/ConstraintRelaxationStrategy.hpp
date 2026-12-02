@@ -4,18 +4,15 @@
 #ifndef UNO_CONSTRAINTRELAXATIONSTRATEGY_H
 #define UNO_CONSTRAINTRELAXATIONSTRATEGY_H
 
-#include <algorithm>
-#include <cassert>
-#include <cmath>
 #include <cstddef>
 #include <optional>
 #include <stdexcept>
 #include <vector>
+#include "UnboundedObjectiveDetector.hpp"
 #include "ingredients/globalization_strategies/Decision.hpp"
 #include "ingredients/globalization_strategies/PredictedReductionModels.hpp"
 #include "linear_algebra/Norm.hpp"
 #include "model/Model.hpp"
-#include "optimization/Evaluations.hpp"
 #include "optimization/Iterate.hpp"
 #include "optimization/SolutionStatus.hpp"
 #include "options/Options.hpp"
@@ -26,13 +23,19 @@ namespace uno {
    class Direction;
    class EvaluationCache;
    class GlobalizationStrategy;
-   class Multipliers;
    class OptimizationProblem;
-   class SolverWorkspace;
    class Statistics;
-   class Subproblem;
    class UserCallbacks;
    class WarmstartInformation;
+
+   // outcome of a soft restoration step (see ConstraintRelaxationStrategy::take_soft_restoration_step)
+   enum class SoftRestorationStep {
+      REJECTED,
+      // accepted: the primal-dual error is sufficiently reduced
+      ACCEPTED,
+      // accepted: the trial iterate is acceptable to the globalization strategy (the soft restoration phase ends)
+      ACCEPTED_BY_GLOBALIZATION_STRATEGY
+   };
 
    class ConstraintRelaxationStrategy {
    public:
@@ -66,6 +69,8 @@ namespace uno {
          UserCallbacks& user_callbacks) = 0;
       // forwarded to the globalization strategy that tested the trial iterates of the step
       virtual void notify_step_limited_by(RejectionReason sole_rejection_reason) = 0;
+      // forwarded to the globalization strategy of the optimality phase (see GlobalizationStrategy::set_h_type_iterates_allowed)
+      virtual void set_h_type_iterates_allowed(bool allowed) = 0;
       // accept a trial step without globalization test (IPOPT, Section 3.9), possibly after forcing an update of the
       // parameterization (e.g. a decrease of the barrier parameter). Returns true if the parameterization was updated
       [[nodiscard]] virtual bool accept_iterate_unconditionally(Statistics& statistics, const Model& model, Iterate& current_iterate,
@@ -76,9 +81,38 @@ namespace uno {
       // the last acceptable iterate) instead of switching to (or failing in) the feasibility problem
       [[nodiscard]] virtual bool terminate_at_line_search_failure(const Iterate& current_iterate, Iterate& trial_iterate,
          const Evaluations& current_evaluations, Evaluations& trial_evaluations) = 0;
+      // soft restoration phase of the line search (IPOPT, BacktrackingLineSearch::TrySoftRestoStep): upon line search
+      // failure in the optimality phase, steps that reduce the primal-dual error are accepted before the feasibility
+      // restoration phase is entered. By default, there is no soft restoration phase
+      [[nodiscard]] virtual bool supports_soft_restoration() const { return false; }
+      // the soft restoration phase starts at the current iterate: add it to the filter, as when entering the restoration
+      // phase (IPOPT, PrepareRestoPhaseStart). A restoration phase entered from the soft restoration phase does not add
+      // its current iterate again
+      virtual void start_soft_restoration(const Iterate& /*current_iterate*/) { }
+      // the soft restoration phase ended without entering the restoration phase
+      virtual void end_soft_restoration() { }
+      // test the trial iterate (assembled by the globalization mechanism) and, if accepted, finalize it
+      [[nodiscard]] virtual SoftRestorationStep take_soft_restoration_step(Statistics& /*statistics*/, const Model& /*model*/,
+            Iterate& /*current_iterate*/, Iterate& /*trial_iterate*/, const Direction& /*direction*/, double /*step_length*/,
+            Evaluations& /*current_evaluations*/, Evaluations& /*trial_evaluations*/,
+            WarmstartInformation& /*warmstart_information*/, UserCallbacks& /*user_callbacks*/) {
+         return SoftRestorationStep::REJECTED;
+      }
+      // the line search failed in the feasibility problem: second-level restoration (IPOPT). Returns true if the trial
+      // iterate was set to the current iterate with reset elastic variables, which reduces the infeasibility of the
+      // feasibility problem. By default, there is no second-level restoration
+      [[nodiscard]] virtual bool reset_elastic_variables(Statistics& /*statistics*/, Iterate& /*current_iterate*/,
+            Iterate& /*trial_iterate*/, Evaluations& /*current_evaluations*/, Evaluations& /*trial_evaluations*/,
+            WarmstartInformation& /*warmstart_information*/, UserCallbacks& /*user_callbacks*/) {
+         return false;
+      }
 
       // threshold theta_min of the globalization strategy of the current phase
       [[nodiscard]] virtual double small_infeasibility_threshold() const = 0;
+      // small-infeasibility threshold of the optimality phase, whatever the current phase
+      [[nodiscard]] virtual double optimality_small_infeasibility_threshold() const = 0;
+      // reference infeasibility tau of the optimality phase (see GlobalizationStrategy::h_type_reference_infeasibility)
+      [[nodiscard]] virtual double optimality_h_type_reference_infeasibility() const = 0;
 
       [[nodiscard]] virtual std::string get_name() const = 0;
       [[nodiscard]] size_t get_number_subproblems_solved() const;
@@ -89,11 +123,13 @@ namespace uno {
       [[nodiscard]] size_t get_number_parameterization_updates() const { return this->number_parameterization_updates; }
 
    protected:
+      const Norm progress_norm;
       const Norm residual_norm;
       const double primal_tolerance;
       const double dual_tolerance;
       const double diverging_iterate_threshold;
-      const double unbounded_objective_threshold;
+      // unbounded objective along feasible iterates (termination heuristic)
+      UnboundedObjectiveDetector unbounded_objective_detector;
       size_t number_subproblems_solved{0};
       size_t number_parameterization_updates{0};
 
@@ -109,6 +145,10 @@ namespace uno {
       const double acceptable_unscaled_complementarity_tolerance;    // unscaled [1e-2]
       const double acceptable_objective_change_tolerance;   // relative [1e20]
       const size_t acceptable_iteration_threshold;          // [15], 0 disables the heuristic
+      // a rejected optimality step between two points whose primal infeasibility is below
+      // roundoff_feasibility_factor * primal_tolerance, whose predicted merit reduction is at roundoff level, is accepted
+      // if the merit does not increase (0 disables)
+      const double roundoff_feasibility_factor;
       size_t acceptable_consecutive_iterations{0};
       std::optional<double> previous_objective{};
       // last iterate that satisfied the acceptable conditions (fallback upon line-search failure, see IPOPT)
@@ -117,184 +157,25 @@ namespace uno {
       std::optional<Iterate> acceptable_infeasible_iterate{};
       SolutionStatus last_iterate_acceptable_status{SolutionStatus::NOT_OPTIMAL};
 
-      template <typename Problem>
-      [[nodiscard]] static bool satisfies_unscaled_tolerances(const Problem& problem, const Iterate& iterate,
+      void compute_residuals(const OptimizationProblem& problem, Iterate& iterate, Evaluations& evaluations) const;
+      [[nodiscard]] Decision is_iterate_acceptable(Statistics& statistics, GlobalizationStrategy& globalization_strategy,
+         const OptimizationProblem& problem, Iterate& current_iterate, Iterate& trial_iterate, const Direction& direction,
+         Evaluations& trial_evaluations, const ProgressMeasures& predicted_reductions) const;
+      [[nodiscard]] bool is_roundoff_feasible_monotone_step(const OptimizationProblem& problem, const Iterate& current_iterate,
+         const Iterate& trial_iterate, Evaluations& trial_evaluations, const ProgressMeasures& predicted_reductions) const;
+      static void accept_iterate_unconditionally(const OptimizationProblem& problem, Iterate& trial_iterate,
+         Evaluations& trial_evaluations);
+      [[nodiscard]] static bool satisfies_unscaled_tolerances(const OptimizationProblem& problem, const Iterate& iterate,
          double unscaled_primal_infeasibility, double stationarity_tolerance, double primal_infeasibility_tolerance,
          double complementarity_tolerance);
-      template <typename Problem>
-      [[nodiscard]] SolutionStatus check_termination(const Problem& problem, const Iterate& iterate, Evaluations& evaluations);
-      template <typename Problem>
-      [[nodiscard]] SolutionStatus check_acceptable_termination(const Problem& problem, const Iterate& iterate,
+      [[nodiscard]] SolutionStatus check_termination(const OptimizationProblem& problem, const Iterate& iterate, Evaluations& evaluations);
+      [[nodiscard]] SolutionStatus check_acceptable_termination(const OptimizationProblem& problem, const Iterate& iterate,
          const Evaluations& evaluations) const;
-      template <typename Problem>
-      [[nodiscard]] bool fall_back_after_line_search_failure(const Problem& problem, const Iterate& current_iterate,
+      [[nodiscard]] bool fall_back_after_line_search_failure(const OptimizationProblem& problem, const Iterate& current_iterate,
          Iterate& trial_iterate, const Evaluations& current_evaluations, Evaluations& trial_evaluations) const;
-      template <typename Problem>
-      [[nodiscard]] bool fall_back_to_infeasible_stationary_point(const Problem& problem, const Iterate& current_iterate,
+      [[nodiscard]] bool fall_back_to_infeasible_stationary_point(const OptimizationProblem& problem, const Iterate& current_iterate,
          Iterate& trial_iterate, const Evaluations& current_evaluations, Evaluations& trial_evaluations) const;
    };
-
-   template <typename Problem>
-   bool ConstraintRelaxationStrategy::satisfies_unscaled_tolerances(const Problem& problem, const Iterate& iterate,
-         double unscaled_primal_infeasibility, double stationarity_tolerance, double primal_infeasibility_tolerance,
-         double complementarity_tolerance) {
-      const Model& model = problem.model;
-      return model.unscaled_stationarity(iterate.scaled_residuals.stationarity) <= stationarity_tolerance &&
-         unscaled_primal_infeasibility <= primal_infeasibility_tolerance &&
-         model.unscaled_complementarity(iterate.scaled_residuals.complementarity) <= complementarity_tolerance;
-   }
-
-   template <typename Problem>
-   SolutionStatus ConstraintRelaxationStrategy::check_termination(const Problem& problem, const Iterate& iterate,
-         Evaluations& evaluations) {
-      // diverging iterate
-      if (norm_inf(view(iterate.primals, 0, problem.get_number_original_variables())) > this->diverging_iterate_threshold) {
-         return SolutionStatus::DIVERGING_ITERATE;
-      }
-      // unbounded objective + feasible
-      evaluations.evaluate_constraints(problem.model, iterate.primals); // no-op if cached or unconstrained
-      const double unscaled_primal_infeasibility = problem.model.unscaled_primal_infeasibility(iterate.scaled_residuals.primal_infeasibility,
-         evaluations.constraints, this->residual_norm);
-      if (unscaled_primal_infeasibility <= this->tight_unscaled_primal_infeasibility_tolerance) {
-         evaluations.evaluate_objective(problem.model, iterate.primals);
-         if (problem.model.unscaled_objective(evaluations.objective) < this->unbounded_objective_threshold) {
-            return SolutionStatus::UNBOUNDED_OBJECTIVE;
-         }
-      }
-
-      // tight termination: test convergence wrt the tight tolerance
-      const SolutionStatus status_tight_tolerance = problem.check_first_order_convergence(iterate, this->primal_tolerance,
-         this->dual_tolerance);
-      if (status_tight_tolerance == SolutionStatus::FEASIBLE_KKT_POINT && satisfies_unscaled_tolerances(problem, iterate,
-            unscaled_primal_infeasibility, this->tight_unscaled_stationarity_tolerance,
-            this->tight_unscaled_primal_infeasibility_tolerance, this->tight_unscaled_complementarity_tolerance)) {
-         return status_tight_tolerance;
-      }
-      else if (status_tight_tolerance == SolutionStatus::INFEASIBLE_STATIONARY_POINT) {
-         // the point should also be infeasible for the original (unscaled) constraints
-         if (this->tight_unscaled_primal_infeasibility_tolerance < unscaled_primal_infeasibility) {
-            return status_tight_tolerance;
-         }
-      }
-
-      // acceptable termination: all acceptable conditions must hold for enough consecutive iterations
-      const SolutionStatus status_acceptable = (0 < this->acceptable_iteration_threshold) ?
-         this->check_acceptable_termination(problem, iterate, evaluations) : SolutionStatus::NOT_OPTIMAL;
-      if (evaluations.is_objective_computed) {
-         this->previous_objective = evaluations.objective; // after the objective-change test
-      }
-      this->last_iterate_acceptable_status = status_acceptable;
-      if (status_acceptable == SolutionStatus::NOT_OPTIMAL) {
-         this->acceptable_consecutive_iterations = 0;
-         return SolutionStatus::NOT_OPTIMAL;
-      }
-      if (status_acceptable == SolutionStatus::INFEASIBLE_STATIONARY_POINT) {
-         this->acceptable_infeasible_iterate = iterate;
-      }
-      else {
-         this->acceptable_iterate = iterate;
-      }
-      ++this->acceptable_consecutive_iterations;
-      if (this->acceptable_iteration_threshold <= this->acceptable_consecutive_iterations) {
-         return status_acceptable;
-      }
-      return SolutionStatus::NOT_OPTIMAL;
-   }
-
-   // returns the convergence status if the iterate is acceptable, NOT_OPTIMAL otherwise.
-   // Stateless (apart from the previous objective): can be reused as a fallback when the algorithm fails
-   template <typename Problem>
-   SolutionStatus ConstraintRelaxationStrategy::check_acceptable_termination(const Problem& problem,
-         const Iterate& iterate, const Evaluations& evaluations) const {
-      // 1. scaled overall optimality error
-      const SolutionStatus status = problem.check_first_order_convergence(iterate, this->acceptable_tolerance,
-         this->acceptable_tolerance);
-      const double unscaled_primal_infeasibility = problem.model.unscaled_primal_infeasibility(iterate.scaled_residuals.primal_infeasibility,
-         evaluations.constraints, this->residual_norm);
-      // acceptable infeasible stationary point (IPOPT: the restoration phase converged to an acceptable point of local
-      // infeasibility). As in the tight test, the point should also be infeasible for the original (unscaled) constraints
-      if (status == SolutionStatus::INFEASIBLE_STATIONARY_POINT) {
-         return (this->tight_unscaled_primal_infeasibility_tolerance < unscaled_primal_infeasibility) ? status :
-            SolutionStatus::NOT_OPTIMAL;
-      }
-      if (status != SolutionStatus::FEASIBLE_KKT_POINT) {
-         return SolutionStatus::NOT_OPTIMAL;
-      }
-      // 2-4. unscaled residuals
-      if (!satisfies_unscaled_tolerances(problem, iterate, unscaled_primal_infeasibility, this->acceptable_unscaled_stationarity_tolerance,
-            this->acceptable_unscaled_primal_infeasibility_tolerance, this->acceptable_unscaled_complementarity_tolerance)) {
-         return SolutionStatus::NOT_OPTIMAL;
-      }
-      // 5. relative change of the objective (unavailable at the first iteration: skip the test)
-      if (evaluations.is_objective_computed && this->previous_objective.has_value()) {
-         const double objective_change = std::abs(evaluations.objective - *this->previous_objective) /
-            std::max(1., std::abs(evaluations.objective));
-         if (this->acceptable_objective_change_tolerance < objective_change) {
-            return SolutionStatus::NOT_OPTIMAL;
-         }
-      }
-      return status;
-   }
-
-   // IPOPT (BacktrackingLineSearch::FindAcceptableTrialPoint), upon line-search failure in the optimality phase:
-   // - if the current iterate is acceptable, terminate there;
-   // - if the current iterate is almost feasible, the feasibility restoration cannot make progress: terminate at the last
-   //   acceptable iterate if any, otherwise fail.
-   // Returns true if the trial iterate was set to a terminal iterate
-   template <typename Problem>
-   bool ConstraintRelaxationStrategy::fall_back_after_line_search_failure(const Problem& problem, const Iterate& current_iterate,
-         Iterate& trial_iterate, const Evaluations& current_evaluations, Evaluations& trial_evaluations) const {
-      if (0 < this->acceptable_iteration_threshold && this->check_acceptable_termination(problem, current_iterate,
-            current_evaluations) == SolutionStatus::FEASIBLE_KKT_POINT) {
-         WARNING << "The line search failed at an acceptable iterate\n";
-         trial_iterate = current_iterate;
-         trial_evaluations = current_evaluations;
-         trial_iterate.status = SolutionStatus::FEASIBLE_KKT_POINT;
-         return true;
-      }
-      const double unscaled_primal_infeasibility = problem.model.unscaled_primal_infeasibility(
-         current_iterate.scaled_residuals.primal_infeasibility, current_evaluations.constraints, Norm::INF);
-      if (current_iterate.progress.infeasibility <= 1e-2 * this->primal_tolerance &&
-            unscaled_primal_infeasibility <= 1e-1 * this->tight_unscaled_primal_infeasibility_tolerance) {
-         if (this->acceptable_iterate.has_value()) {
-            WARNING << "The line search failed at an almost feasible point, the last acceptable iterate is restored\n";
-            trial_iterate = *this->acceptable_iterate;
-            trial_evaluations.reset(); // the functions are evaluated again at the restored iterate upon postprocessing
-            trial_iterate.status = SolutionStatus::FEASIBLE_KKT_POINT;
-            return true;
-         }
-         throw std::runtime_error("The line search failed at an almost feasible point and no acceptable iterate is available");
-      }
-      return false;
-   }
-
-   // upon line-search failure in the feasibility phase: terminate at the current iterate if it is an acceptable infeasible
-   // stationary point, otherwise at the last such iterate of the current feasibility phase (if any).
-   // Returns true if the trial iterate was set to a terminal iterate
-   template <typename Problem>
-   bool ConstraintRelaxationStrategy::fall_back_to_infeasible_stationary_point(const Problem& problem,
-         const Iterate& current_iterate, Iterate& trial_iterate, const Evaluations& current_evaluations,
-         Evaluations& trial_evaluations) const {
-      if (this->acceptable_iteration_threshold == 0) {
-         return false;
-      }
-      if (this->check_acceptable_termination(problem, current_iterate, current_evaluations) ==
-            SolutionStatus::INFEASIBLE_STATIONARY_POINT) {
-         WARNING << "The line search failed at an acceptable infeasible stationary point\n";
-         trial_iterate = current_iterate;
-         trial_evaluations = current_evaluations;
-      }
-      else if (this->acceptable_infeasible_iterate.has_value()) {
-         WARNING << "The line search failed in the feasibility phase, the last acceptable infeasible stationary point is restored\n";
-         trial_iterate = *this->acceptable_infeasible_iterate;
-         trial_evaluations.reset(); // the functions are evaluated again at the restored iterate upon postprocessing
-      }
-      else {
-         return false;
-      }
-      trial_iterate.status = SolutionStatus::INFEASIBLE_STATIONARY_POINT;
-      return true;
-   }
 } // namespace
 
 #endif //UNO_CONSTRAINTRELAXATIONSTRATEGY_H
